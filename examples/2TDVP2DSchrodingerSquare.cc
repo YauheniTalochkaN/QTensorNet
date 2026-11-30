@@ -291,7 +291,7 @@ int main(int argc, char* argv[])
 
         for(size_t iter = 0UL; iter < num_iter; ++iter)
         {
-            std::cout << "Iteration: " << iter + 1UL << "/" << num_iter << "\r" << std::flush;
+            std::cout << "Iteration: " << iter + 1UL << "/" << num_iter << "\033[K\n\033[1A" << std::flush;
 
             try
             {
