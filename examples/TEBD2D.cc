@@ -6,28 +6,27 @@
 #include "BasisGates.hh"
 #include "CuArrayMethods.hh"
 #include "CuOperatorMethods.hh"
-#include "ThreadPool.hh"
 
 std::vector<std::tuple<size_t, size_t, size_t>> SquareLattice(int64_t Nx, int64_t Ny)
 {
-    size_t Nbond = 2 * Nx * Ny;
+    size_t Nbond = (Nx - 1L) * Ny + Nx * (Ny - 1L);
     
     std::vector<std::tuple<size_t, size_t, size_t>> latt;
     latt.reserve(Nbond);
 
-    auto mod = [](int64_t i, int64_t N)
-    {
-        return (i < 0) ? (i % N + N) % N : i % N;
-    };
-    
     for(int64_t i = 0; i < Nx; ++i)
     {
         for(int64_t j = 0; j < Ny; ++j)
         {
-            latt.emplace_back(i + j * Nx, mod(i + 1, Nx) + j * Nx,
-                              (i + 1 == Nx) ? 4UL : size_t(i % 2L));
-            latt.emplace_back(i + j * Nx, i + mod(j + 1, Ny) * Nx,
-                              (j + 1 == Ny) ? 5UL : size_t(2L + (j % 2L)));
+            if(i + 1 < Nx)
+            {
+                latt.emplace_back(i + j * Nx, (i + 1) + j * Nx, size_t(i % 2L));
+            }
+
+            if(j + 1 < Ny)
+            {
+                latt.emplace_back(i + j * Nx, i + (j + 1) * Nx, size_t(2L + (j % 2L)));
+            }
         } 
     }
     
@@ -35,65 +34,6 @@ std::vector<std::tuple<size_t, size_t, size_t>> SquareLattice(int64_t Nx, int64_
     
     return latt;
 }
-
-void DoTask(QTensorNet::ThreadPool& pool, 
-            const std::function<void(const std::vector<std::pair<size_t, size_t>>&, size_t, size_t, size_t, size_t)>& task,
-            const std::vector<std::pair<size_t, size_t>>& pairs, 
-            size_t STstep, size_t stream_num, size_t num_sites)
-{
-    size_t chunk_size = (num_sites + stream_num - 1) / stream_num;
-
-    std::vector<std::future<void>> futures;
-
-    for(size_t st = 0; st < stream_num; ++st)
-    {
-        size_t start = st * chunk_size;
-        size_t end = std::min(start + chunk_size, num_sites);
-
-        if(start < num_sites)
-        {
-            futures.emplace_back(pool.AddTask(task, pairs, STstep, st, start, end));
-        }
-        else
-        {
-            break;
-        }
-    }
-
-    for(auto& future : futures)
-    {
-        future.get();
-    }
-};
-
-void DoTask(QTensorNet::ThreadPool& pool, 
-            const std::function<void(size_t, size_t, size_t, size_t)>& task, 
-            size_t STstep, size_t stream_num, size_t num_sites)
-{
-    size_t chunk_size = (num_sites + stream_num - 1) / stream_num;
-
-    std::vector<std::future<void>> futures;
-
-    for(size_t st = 0; st < stream_num; ++st)
-    {
-        size_t start = st * chunk_size;
-        size_t end = std::min(start + chunk_size, num_sites);
-
-        if(start < num_sites)
-        {
-            futures.emplace_back(pool.AddTask(task, STstep, st, start, end));
-        }
-        else
-        {
-            break;
-        }
-    }
-
-    for(auto& future : futures)
-    {
-        future.get();
-    }
-};
 
 int main(int argc, char* argv[])
 {
@@ -135,11 +75,11 @@ int main(int argc, char* argv[])
     {
         auto start = std::chrono::steady_clock::now();
 
-        size_t Nx = 5UL;
-        size_t Ny = 5UL;
+        size_t Nx = 10UL;
+        size_t Ny = 10UL;
         size_t numSites = Nx * Ny;
         int64_t physExtent = 2L;
-        int64_t maxVirtualExtent = 4L;
+        int64_t maxVirtualExtent = 2L;
         double absCutoff = 0.0;
         double relCutoff = 1.0e-8;
         size_t workSpaceLimit = 50UL * 1024UL;
@@ -157,16 +97,13 @@ int main(int argc, char* argv[])
 
         auto latt = SquareLattice(Nx, Ny);
 
-        size_t numThreads = 10UL;
-        QTensorNet::ThreadPool pool(numThreads);
-
         std::vector<std::vector<int64_t>> physExtentsVec(numSites, std::vector<int64_t>{physExtent});
 
         QTensorNet::virtualModesGraphType graph;
 
         size_t root = 0UL;
 
-        std::array<std::vector<std::pair<size_t, size_t>>, 3UL> hpairs, vpairs;
+        std::array<std::vector<std::pair<size_t, size_t>>, 2UL> hpairs, vpairs;
         
         for(const auto& [i, j, b] : latt)
         {                   
@@ -185,12 +122,6 @@ int main(int argc, char* argv[])
                     break;
                 case 3UL:
                     vpairs[1].emplace_back(i, j);
-                    break;
-                case 4UL:
-                    hpairs[2].emplace_back(i, j);
-                    break;
-                case 5UL:
-                    vpairs[2].emplace_back(i, j);
                     break;
                 default:
                     break;
@@ -220,6 +151,7 @@ int main(int argc, char* argv[])
         {
             peps.SetState(peps_tensors_host);
             peps.SetSVDConfig(absCutoff, relCutoff);
+            peps.SetGlobalMode(true);
         }
         catch(const std::exception& ex)
         {
@@ -277,9 +209,9 @@ int main(int argc, char* argv[])
             }
         };
 
-        auto thread_func_exp_negIzdt = [&peps, &exp_negIzpkdt_device](size_t STstep, size_t stream_num, size_t start, size_t end) 
+        auto thread_func_exp_negIzdt = [&peps, &exp_negIzpkdt_device, &numSites](size_t STstep) 
         {
-            for(size_t j = start; j < end; ++j)
+            for(size_t j = 0; j < numSites; ++j)
             {            
                 try
                 {
@@ -291,7 +223,7 @@ int main(int argc, char* argv[])
                                              exp_negIzpkdt_device[STstep], 
                                              Modes,  
                                              Extents,
-                                             stream_num);
+                                             0UL);
                 }
                 catch(const std::exception& ex)
                 {
@@ -301,13 +233,10 @@ int main(int argc, char* argv[])
             }
         };
 
-        auto thread_func_exp_negIhxxdtper2 = [&peps, &exp_negIxxpkdtper2_device]
-        (const std::vector<std::pair<size_t, size_t>>& pairs, size_t STstep, size_t stream_num, size_t start, size_t end) 
+        auto thread_func_exp_negIhxxdtper2 = [&peps, &exp_negIxxpkdtper2_device](const std::vector<std::pair<size_t, size_t>>& pairs, size_t STstep) 
         {
-            for(size_t k = start; k < end; ++k)
+            for(const auto& [i, j] : pairs)
             {
-                auto [i, j] = pairs[k];
-
                 try
                 {
                     std::vector<int32_t> Modes = {peps.GetNode(i).physModes_[0], 
@@ -321,7 +250,7 @@ int main(int argc, char* argv[])
                                           exp_negIxxpkdtper2_device[STstep], 
                                           Modes,
                                           Extents, 
-                                          stream_num);
+                                          0UL);
                 }
                 catch(const std::exception& ex)
                 {
@@ -358,38 +287,23 @@ int main(int argc, char* argv[])
 
         for(size_t iter = 0; iter < num_iter; ++iter)
         {
-            std::cout << "Iteration: " << iter + 1UL << "/" << num_iter << "\r" << std::flush;
-
-            QTensorNet::CuTensorNetMethods::MPI_ = false;
-
-            peps.SetNumStreams(numThreads);
+            std::cout << "Iteration: " << iter + 1UL << "/" << num_iter << "\033[K\n\033[1A" << std::flush;
 
             for(size_t s = 0UL; s < pk_vec.size(); ++s)
             {
-                DoTask(pool, thread_func_exp_negIhxxdtper2, hpairs[0], s, numThreads, hpairs[0].size());
-                DoTask(pool, thread_func_exp_negIhxxdtper2, hpairs[1], s, numThreads, hpairs[1].size());
-                DoTask(pool, thread_func_exp_negIhxxdtper2, hpairs[2], s, numThreads, hpairs[2].size());
+                thread_func_exp_negIhxxdtper2(hpairs[0], s);
+                thread_func_exp_negIhxxdtper2(hpairs[1], s);
 
-                DoTask(pool, thread_func_exp_negIhxxdtper2, vpairs[0], s, numThreads, vpairs[0].size());
-                DoTask(pool, thread_func_exp_negIhxxdtper2, vpairs[1], s, numThreads, vpairs[1].size());
-                DoTask(pool, thread_func_exp_negIhxxdtper2, vpairs[2], s, numThreads, vpairs[2].size());
+                thread_func_exp_negIhxxdtper2(vpairs[0], s);
+                thread_func_exp_negIhxxdtper2(vpairs[1], s);
 
-                DoTask(pool, thread_func_exp_negIzdt, s, numThreads, numSites);
+                thread_func_exp_negIzdt(s);
 
-                DoTask(pool, thread_func_exp_negIhxxdtper2, vpairs[2], s, numThreads, vpairs[2].size());
-                DoTask(pool, thread_func_exp_negIhxxdtper2, vpairs[1], s, numThreads, vpairs[1].size());
-                DoTask(pool, thread_func_exp_negIhxxdtper2, vpairs[0], s, numThreads, vpairs[0].size());
+                thread_func_exp_negIhxxdtper2(vpairs[1], s);
+                thread_func_exp_negIhxxdtper2(vpairs[0], s);
 
-                DoTask(pool, thread_func_exp_negIhxxdtper2, hpairs[2], s, numThreads, hpairs[2].size());
-                DoTask(pool, thread_func_exp_negIhxxdtper2, hpairs[1], s, numThreads, hpairs[1].size());
-                DoTask(pool, thread_func_exp_negIhxxdtper2, hpairs[0], s, numThreads, hpairs[0].size());
-            }
-
-            peps.SetNumStreams(1UL);
-
-            if(numProcs > 1)
-            {
-                QTensorNet::CuTensorNetMethods::MPI_ = true;
+                thread_func_exp_negIhxxdtper2(hpairs[1], s);
+                thread_func_exp_negIhxxdtper2(hpairs[0], s);
             }
 
             auto [norm_device, descNorm] = peps.GetDensityMatrix({}, true, 0UL, optimizer_attributes);
