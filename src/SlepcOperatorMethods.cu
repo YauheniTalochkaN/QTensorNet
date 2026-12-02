@@ -115,7 +115,7 @@ namespace QTensorNet
             }
         }
         
-        std::pair<complexType, void*> OperatorGroundState(const OperatorVariant& A, int64_t n, const void* x0, EPSProblemType problemType, int kr_size, double tol, int max_iter)
+        std::pair<complexType, void*> OperatorGroundState(const std::variant<const void*, std::function<void(void*, void*)>>& A, int64_t n, const void* x0, EPSProblemType problemType, int kr_size, double tol, int max_iter)
         {        
             if(problemType != EPS_HEP && problemType != EPS_NHEP)
             {
@@ -321,17 +321,7 @@ namespace QTensorNet
             }
         }
 
-        std::pair<complexType, void*> OperatorGroundState(const void* A, int64_t n, const void* x0, EPSProblemType problemType, int kr_size, double tol, int max_iter)
-        {
-            return OperatorGroundState(OperatorVariant(A), n, x0, problemType, kr_size, tol, max_iter);
-        }
-
-        std::pair<complexType, void*> OperatorGroundState(const std::function<void(void*, void*)>& A, int64_t n, const void* x0, EPSProblemType problemType, int kr_size, double tol, int max_iter)
-        {
-            return OperatorGroundState(OperatorVariant(A), n, x0, problemType, kr_size, tol, max_iter);
-        }
-
-        void* OperatorExpAction(const OperatorVariant& A, int64_t n, const void* x0, complexType alpha, int kr_size, double tol, int max_iter)
+        void* OperatorExpAction(const std::variant<const void*, std::function<void(void*, void*)>>& A, int64_t n, const void* x0, complexType alpha, int kr_size, double tol, int max_iter)
         {        
             EnsureSlepcInitialized();
         
@@ -484,16 +474,6 @@ namespace QTensorNet
 
                 throw;
             }
-        }
-
-        void* OperatorExpAction(const void* A, int64_t n, const void* x0, complexType alpha, int kr_size, double tol, int max_iter)
-        {
-            return OperatorExpAction(OperatorVariant(A), n, x0, alpha, kr_size, tol, max_iter);
-        }
-
-        void* OperatorExpAction(const std::function<void(void*, void*)>& A, int64_t n, const void* x0, complexType alpha, int kr_size, double tol, int max_iter)
-        {
-            return OperatorExpAction(OperatorVariant(A), n, x0, alpha, kr_size, tol, max_iter);
         }
     }
 }

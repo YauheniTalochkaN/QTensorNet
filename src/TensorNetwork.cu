@@ -2465,7 +2465,7 @@ namespace QTensorNet
             }
         }
 
-        if(globalMode_ && loopFree_)
+        if(globalMode_)
         {
             OrthogonalizeAround(siteA, std::numeric_limits<size_t>::max(), stream_num);
         }
