@@ -539,6 +539,8 @@ namespace QTensorNet
         }
 
         globalMode_ = false;
+        globalTolerance_ = 1.0E-8;
+        globalIter_ = 10UL;
 
         nodes_.resize(numSites_);
 
@@ -656,6 +658,8 @@ namespace QTensorNet
 
     TensorNetwork::TensorNetwork(const TensorNetwork& other) : loopFree_(other.loopFree_),
                                                                globalMode_(other.globalMode_),
+                                                               globalTolerance_(other.globalTolerance_),
+                                                               globalIter_(other.globalIter_),
                                                                nodes_(other.nodes_),
                                                                graph_(other.graph_),
                                                                graphTraversalToRoot_(other.graphTraversalToRoot_),
@@ -682,7 +686,7 @@ namespace QTensorNet
 
         streams_ = std::vector<cudaStream_t>(numStreams_, nullptr);
 
-        for (size_t i = 0; i < numStreams_; ++i)
+        for(size_t i = 0; i < numStreams_; ++i)
         {
             HANDLE_CUDA_ERROR(cudaStreamCreate(&streams_[i]));
         }
@@ -698,6 +702,8 @@ namespace QTensorNet
 
     TensorNetwork::TensorNetwork(TensorNetwork&& other) noexcept : loopFree_(other.loopFree_),
                                                                    globalMode_(other.globalMode_),
+                                                                   globalTolerance_(other.globalTolerance_),
+                                                                   globalIter_(other.globalIter_),
                                                                    nodes_(std::move(other.nodes_)),
                                                                    graph_(std::move(other.graph_)),
                                                                    graphTraversalToRoot_(std::move(other.graphTraversalToRoot_)),
@@ -718,22 +724,21 @@ namespace QTensorNet
                                                                    svdParamsSize_(other.svdParamsSize_)
     {
         other.numSites_ = 0;
-        other.maxVirtualExtent_ = 1;
-        other.nextMode_ = 0;
-        other.numStreams_ = 1;
+        other.numStreams_ = 0;
         other.svdParams_ = nullptr;
         other.svdParamsSize_ = 0;
-        globalMode_ = false;
     }
 
     TensorNetwork& TensorNetwork::operator=(const TensorNetwork& other)
     {
-        if (this != &other)
+        if(this != &other)
         {
             ClearNet();
             
             loopFree_ = other.loopFree_;
             globalMode_ = other.globalMode_;
+            globalTolerance_ = other.globalTolerance_;
+            globalIter_ = other.globalIter_;
             nodes_ = other.nodes_;
             graph_ = other.graph_;
             graphTraversalToRoot_ = other.graphTraversalToRoot_;
@@ -779,12 +784,14 @@ namespace QTensorNet
 
     TensorNetwork& TensorNetwork::operator=(TensorNetwork&& other) noexcept
     {
-        if (this != &other)
+        if(this != &other)
         {
             ClearNet();
             
             loopFree_ = other.loopFree_;
             globalMode_ = other.globalMode_;
+            globalTolerance_ = other.globalTolerance_;
+            globalIter_ = other.globalIter_;
             nodes_ = std::move(other.nodes_);
             graph_ = std::move(other.graph_);
             graphTraversalToRoot_ = std::move(other.graphTraversalToRoot_);
@@ -805,12 +812,9 @@ namespace QTensorNet
             svdParamsSize_ = other.svdParamsSize_;
 
             other.numSites_ = 0;
-            other.maxVirtualExtent_ = 1;
-            other.nextMode_ = 0;
-            other.numStreams_ = 1;
+            other.numStreams_ = 0;
             other.svdParams_ = nullptr;
             other.svdParamsSize_ = 0;
-            globalMode_ = false;
         }
 
         return *this;
@@ -841,6 +845,8 @@ namespace QTensorNet
 
         yaml_node["loopFree"] = loopFree_;
         yaml_node["globalMode"] = globalMode_;
+        yaml_node["globalTolerance"] = globalTolerance_;
+        yaml_node["globalIter"] = globalIter_;
         yaml_node["numSites"] = numSites_;
         yaml_node["maxVirtualExtent"] = maxVirtualExtent_;
         yaml_node["nextMode"] = nextMode_;
@@ -1028,6 +1034,8 @@ namespace QTensorNet
 
         loopFree_ = yaml_node["loopFree"].as<bool>();
         globalMode_ = yaml_node["globalMode"].as<bool>();
+        globalTolerance_ = yaml_node["globalTolerance"].as<double>();
+        globalIter_ = yaml_node["globalIter"].as<size_t>();
         numSites_ = yaml_node["numSites"].as<size_t>();
         maxVirtualExtent_ = yaml_node["maxVirtualExtent"].as<int64_t>();
         nextMode_ = yaml_node["nextMode"].as<int32_t>();
@@ -1333,9 +1341,28 @@ namespace QTensorNet
         workSpaceLimit_ = val * 1024UL * 1024UL;
     }
 
-    void TensorNetwork::SetGlobalMode(bool mode)
+    void TensorNetwork::EnableGlobalMode(double tol, size_t maxIter)
     {
-        globalMode_ = mode;
+        if((tol <= 0.0) || (tol >= 1.0))
+        {
+            throw std::invalid_argument("TensorNetwork::EnableGlobalMode: "
+                                        "tol must be in the range (0, 1)");
+        }
+        
+        if(maxIter < 1L)
+        {
+            throw std::invalid_argument("TensorNetwork::EnableGlobalMode: "
+                                         "maxIter cannot be less than one.");
+        }
+        
+        globalMode_ = true;
+        globalTolerance_ = tol;
+        globalIter_ = maxIter;
+    }
+
+    void TensorNetwork::DisableGlobalMode()
+    {
+        globalMode_ = false;
     }
 
     const Node& TensorNetwork::GetNode(size_t id) const
@@ -2301,6 +2328,7 @@ namespace QTensorNet
                                          std::vector<int32_t> operatorModes,
                                          std::vector<int64_t> operatorExtents,
                                          size_t stream_num,
+                                         const CuTensorNetMethods::ContractionOptimizerAttributes& optimizerAttributes,
                                          bool verbose)
     {     
         if(check_)
@@ -2365,8 +2393,57 @@ namespace QTensorNet
 
         size_t indexA = itA->second;
         size_t indexB = itB->second;
+
+        size_t orthogonalityCenter = std::numeric_limits<size_t>::max();
+
+        if(globalMode_)
+        {
+            OrthogonalizeAround(siteA, orthogonalityCenter, stream_num);
+
+            orthogonalityCenter = siteA;
+        }
         
         int32_t currentMode = nextMode_;
+
+        TensorNetwork* Psi_init = nullptr;
+        TensorNetwork* Omega = nullptr;
+
+        cutensornetTensorSVDPartition_t init_partition = partition_;
+        
+        if(globalMode_)
+        {
+            if(loopFree_)
+            {
+                if(partition_ != CUTENSORNET_TENSOR_SVD_PARTITION_US)
+                {
+                    partition_ = CUTENSORNET_TENSOR_SVD_PARTITION_US;
+                }
+            }
+            else
+            {
+                Psi_init = new TensorNetwork(*this);
+                Psi_init->globalMode_ = false;
+                
+                Omega = new TensorNetwork(*this);
+                Omega->globalMode_ = false;
+
+                int64_t dimAwobond = static_cast<int64_t>(GetTensorSize(siteA, false)) / siteA_node.virtualExtents_[indexA];
+                int64_t dimBwobond = static_cast<int64_t>(GetTensorSize(siteB, false)) / siteB_node.virtualExtents_[indexB];
+
+                int64_t bondExtent = std::min({dimAwobond, dimBwobond});
+
+                Omega->maxVirtualExtent_ = bondExtent;
+                Omega->absCutoff_ = 0.0;
+                Omega->relCutoff_ = 0.0;
+
+                Omega->ApplyTwoSiteGate(siteA, 
+                                        siteB, 
+                                        operatorData,
+                                        operatorModes,
+                                        operatorExtents,
+                                        stream_num);
+            }            
+        }
 
         std::vector<std::vector<int32_t>> modesInAB(3);
         std::vector<std::vector<int64_t>> extentsInAB(3);
@@ -2463,11 +2540,6 @@ namespace QTensorNet
                 throw std::runtime_error("TensorNetwork::ApplyTwoSiteGate: "
                                          "The operator modes and the site modes do not match.");
             }
-        }
-
-        if(globalMode_)
-        {
-            OrthogonalizeAround(siteA, std::numeric_limits<size_t>::max(), stream_num);
         }
 
         modesInAB[2] = operatorModes;
@@ -2581,14 +2653,248 @@ namespace QTensorNet
 
         siteA_node.virtualExtents_[indexA] = newABbondExtent;
         siteB_node.virtualExtents_[indexB] = newABbondExtent;
-
-        HANDLE_CUDA_ERROR(cudaFree(tensorOutAB));
         
         HANDLE_CUDA_ERROR(cudaFree(tensors_[siteA]));
         HANDLE_CUDA_ERROR(cudaFree(tensors_[siteB]));
 
         tensors_[siteA] = tensorOutA;
         tensors_[siteB] = tensorOutB;
+
+        if(!globalMode_ || !loopFree_)
+        {
+            HANDLE_CUDA_ERROR(cudaFree(tensorOutAB));
+        }
+
+        if(globalMode_)
+        {
+            complexType Proj_pred(0.0, 0.0);
+            
+            complexType initPsiSqNorm;
+            
+            if(loopFree_)
+            {
+                size_t dimA = GetTensorSize(siteA, false);
+
+                void* Qd = CuOperatorMethods::MatMul(tensors_[siteA], tensors_[siteA], 1L, dimA, 1L, CUBLAS_OP_C);
+
+                HANDLE_CUDA_ERROR(cudaMemcpy((void*)(&initPsiSqNorm), Qd, sizeof(complexType), cudaMemcpyDeviceToHost));
+                HANDLE_CUDA_ERROR(cudaFree(Qd));
+            }
+            else
+            {
+                initPsiSqNorm = Psi_init->ComputeMatrixElement(nullptr, nullptr, stream_num, optimizerAttributes);
+            }
+
+            for(size_t iter = 0UL; iter < globalIter_; ++iter)
+            {    
+                for(const auto site : {siteA, siteB})
+                {                    
+                    if(loopFree_)
+                    {
+                        if(site != orthogonalityCenter)
+                        {
+                            OrthogonalizeAround(site, orthogonalityCenter, stream_num);
+                        
+                            orthogonalityCenter = site;
+                        }
+
+                        size_t alt_site = (site == siteA) ? siteB : siteA;
+
+                        std::vector<int32_t> modesAwobond = GetTensorModes(siteA, false);
+                        std::vector<int32_t> modesBwobond = GetTensorModes(siteB, false);
+                        std::vector<int64_t> extentsAwobond = GetTensorExtents(siteA, false);
+                        std::vector<int64_t> extentsBwobond = GetTensorExtents(siteB, false);
+
+                        modesAwobond.erase(modesAwobond.begin() + bond_indexA);
+                        modesBwobond.erase(modesBwobond.begin() + bond_indexB);
+                        extentsAwobond.erase(extentsAwobond.begin() + bond_indexA);
+                        extentsBwobond.erase(extentsBwobond.begin() + bond_indexB);
+
+                        std::vector<int32_t> modesAB = modesAwobond;
+                        modesAB.insert(modesAB.end(), modesBwobond.begin(), modesBwobond.end());
+
+                        std::vector<int64_t> extentsAB = extentsAwobond;
+                        extentsAB.insert(extentsAB.end(), extentsBwobond.begin(), extentsBwobond.end());
+
+                        std::vector<std::vector<int32_t>> modesInSite(2);
+                        std::vector<std::vector<int64_t>> extentsInSite(2);
+
+                        modesInSite[0] = modesAB;
+                        extentsInSite[0] = extentsAB;
+
+                        modesInSite[1] = GetTensorModes(alt_site, false);
+                        extentsInSite[1] = GetTensorExtents(alt_site, false);
+
+                        std::vector<const void*> tensorsInSite(2);
+        
+                        tensorsInSite[0] = tensorOutAB;
+                        tensorsInSite[1] = tensors_[alt_site];
+
+                        std::vector<cutensornetTensorQualifiers_t> qualifiersInSite(2);
+
+                        qualifiersInSite[0].isConjugate = 0;
+                        qualifiersInSite[0].isConstant = 1;
+                        qualifiersInSite[0].requiresGradient = 0;
+
+                        qualifiersInSite[1].isConjugate = 1;
+                        qualifiersInSite[1].isConstant = 1;
+                        qualifiersInSite[1].requiresGradient = 0;
+
+                        size_t dimSite = GetTensorSize(site, false);
+                        std::vector<int32_t> modesSite = GetTensorModes(site, false);
+
+                        CuTensorNetMethods::ContractTensors(modesInSite,
+                                                            extentsInSite,
+                                                            qualifiersInSite,
+                                                            tensorsInSite,
+                                                            modesSite,
+                                                            dimSite,
+                                                            tensors_[site],
+                                                            streams_.at(stream_num),
+                                                            0.8 / static_cast<double>(numStreams_),
+                                                            workSpaceLimit_,
+                                                            {{0, 1}},
+                                                            workSpacePreference_);
+
+                        void* Qd = CuOperatorMethods::MatMul(tensors_[site], tensors_[site], 1L, dimSite, 1L, CUBLAS_OP_C);
+
+                        complexType Qh;
+                        HANDLE_CUDA_ERROR(cudaMemcpy((void*)(&Qh), Qd, sizeof(complexType), cudaMemcpyDeviceToHost));
+                        HANDLE_CUDA_ERROR(cudaFree(Qd));
+
+                        double lambda = std::sqrt(Qh.real() / initPsiSqNorm.real());
+
+                        ApplyScalar(complexType(1.0 / lambda, 0.0), {site});
+                    }
+                    else
+                    {
+                        CachedLeaves OmegaCache;
+                        
+                        auto [rOmegaTensors, rOmegaTNDesc] = Omega->EvaluateTensorNetDescriptorOfEffectiveOperator(nullptr, 
+                                                                                                                   OmegaCache,
+                                                                                                                   {site},
+                                                                                                                   this,
+                                                                                                                   false,
+                                                                                                                   true,
+                                                                                                                   stream_num,
+                                                                                                                   optimizerAttributes);
+                        
+                        const void* Bvec = rOmegaTensors.front();
+                        
+                        CachedLeaves MetricCache;
+                        
+                        auto [rMetricTensors, rMetricTNDesc] = EvaluateTensorNetDescriptorOfEffectiveOperator(nullptr, 
+                                                                                                              MetricCache,
+                                                                                                              {site},
+                                                                                                              nullptr,
+                                                                                                              false,
+                                                                                                              false,
+                                                                                                              stream_num,
+                                                                                                              optimizerAttributes);
+                        
+                        size_t dim = rMetricTNDesc.GetOutTensorSize();
+                        
+                        void* pinvNmat = CuOperatorMethods::PseudoInverse(rMetricTensors.front(), dim, dim);
+                        
+                        MetricCache.Clear();
+                        
+                        CachedLeaves ProjectionCache;
+                        
+                        auto [rProjectionaTensors, rProjectionTNDesc] = Psi_init->EvaluateTensorNetDescriptorOfEffectiveOperator(nullptr, 
+                                                                                                                                 ProjectionCache,
+                                                                                                                                 {site},
+                                                                                                                                 this,
+                                                                                                                                 false,
+                                                                                                                                 true,
+                                                                                                                                 stream_num,
+                                                                                                                                 optimizerAttributes);
+                        
+                        const void* Mvec = rProjectionaTensors.front();
+                        
+                        void* pinvNmatxMvec = CuOperatorMethods::MatMul(pinvNmat, Mvec, dim, dim, 1L);
+                        void* pinvNmatxBvec = CuOperatorMethods::MatMul(pinvNmat, Bvec, dim, dim, 1L);
+                        
+                        HANDLE_CUDA_ERROR(cudaFree(pinvNmat));
+                        
+                        void* Td = CuOperatorMethods::MatMul(Mvec, pinvNmatxMvec, 1L, dim, 1L, CUBLAS_OP_C);
+                        void* Rd = CuOperatorMethods::MatMul(Bvec, pinvNmatxMvec, 1L, dim, 1L, CUBLAS_OP_C);
+                        void* Qd = CuOperatorMethods::MatMul(Bvec, pinvNmatxBvec, 1L, dim, 1L, CUBLAS_OP_C);
+                        
+                        OmegaCache.Clear();
+                        ProjectionCache.Clear(); 
+                        
+                        complexType Th, Rh, Qh;
+                        HANDLE_CUDA_ERROR(cudaMemcpy((void*)(&Th), Td, sizeof(complexType), cudaMemcpyDeviceToHost));
+                        HANDLE_CUDA_ERROR(cudaMemcpy((void*)(&Rh), Rd, sizeof(complexType), cudaMemcpyDeviceToHost));
+                        HANDLE_CUDA_ERROR(cudaMemcpy((void*)(&Qh), Qd, sizeof(complexType), cudaMemcpyDeviceToHost));
+                        
+                        HANDLE_CUDA_ERROR(cudaFree(Td));
+                        HANDLE_CUDA_ERROR(cudaFree(Rd));
+                        HANDLE_CUDA_ERROR(cudaFree(Qd));
+                        
+                        double mu = Rh.imag() / Th.real();
+                        double lambda = std::sqrt((Qh.real() - Rh.imag() * mu) / initPsiSqNorm.real());
+                        
+                        HANDLE_CUDA_ERROR(cudaFree(tensors_[site]));
+                        
+                        tensors_[site] = CuOperatorMethods::MatSum(pinvNmatxBvec, 
+                                                                   pinvNmatxMvec, 
+                                                                   dim, 
+                                                                   1L, 
+                                                                   complexType(1.0 / lambda, 0.0), 
+                                                                   complexType(0.0, mu / lambda));
+                        
+                        HANDLE_CUDA_ERROR(cudaFree(pinvNmatxMvec));
+                        HANDLE_CUDA_ERROR(cudaFree(pinvNmatxBvec));
+                    }
+                }
+
+                complexType Proj_now;
+                
+                if(loopFree_)
+                {
+                    void* tensorAB = ComputeTwoSiteVector(siteA, siteB, false, stream_num);
+
+                    void* Pd = CuOperatorMethods::MatMul(tensorAB, tensorOutAB, 1L, dimOutAB, 1L, CUBLAS_OP_C);
+
+                    HANDLE_CUDA_ERROR(cudaFree(tensorAB));
+
+                    HANDLE_CUDA_ERROR(cudaMemcpy((void*)(&Proj_now), Pd, sizeof(complexType), cudaMemcpyDeviceToHost));
+                    HANDLE_CUDA_ERROR(cudaFree(Pd));
+                }
+                else
+                {
+                    Proj_now = Omega->ComputeMatrixElement(nullptr, this, stream_num, optimizerAttributes);
+                }
+
+                if((std::abs(Proj_now.real() - Proj_pred.real()) / initPsiSqNorm.real()) < globalTolerance_) 
+                {
+                    break;
+                }
+
+                Proj_pred = Proj_now;
+            }    
+        }
+
+        if(globalMode_ && loopFree_)
+        {
+            HANDLE_CUDA_ERROR(cudaFree(tensorOutAB));
+
+            if(partition_ != init_partition)
+            {
+                partition_ = init_partition;
+            }
+        }
+
+        if(Psi_init != nullptr)
+        {
+            delete Psi_init;
+        }
+
+        if(Omega != nullptr)
+        {
+            delete Omega;
+        }
     }
 
     __global__ void ConjugateKernel(cuDoubleComplex* tensor_data, const size_t size) 
@@ -4855,6 +5161,7 @@ namespace QTensorNet
                                                                                                                            const std::vector<size_t>& keep_nodes,
                                                                                                                            const TensorNetwork* ConjPsi,
                                                                                                                            bool middle,
+                                                                                                                           bool half,
                                                                                                                            size_t stream_num,
                                                                                                                            const CuTensorNetMethods::ContractionOptimizerAttributes& optimizerAttributes)
     {
@@ -4872,22 +5179,25 @@ namespace QTensorNet
                                          "The state of the current TN is not initialized.");
             }
 
-            if(Omega->tensors_.empty()) 
+            if(Omega != nullptr)
             {
-                throw std::runtime_error("TensorNetwork::EvaluateTensorNetDescriptorOfEffectiveOperator: "
-                                         "The state of Omega TN is not initialized.");
-            }
+                if(Omega->tensors_.empty()) 
+                {
+                    throw std::runtime_error("TensorNetwork::EvaluateTensorNetDescriptorOfEffectiveOperator: "
+                                             "The state of Omega TN is not initialized.");
+                }
 
-            if(numSites_ != Omega->numSites_)
-            {
-                throw std::runtime_error("TensorNetwork::EvaluateTensorNetDescriptorOfEffectiveOperator: "
-                                         "The number of sites of the current TN differs from that of Omega TN.");
-            }
+                if(numSites_ != Omega->numSites_)
+                {
+                    throw std::runtime_error("TensorNetwork::EvaluateTensorNetDescriptorOfEffectiveOperator: "
+                                             "The number of sites of the current TN differs from that of Omega TN.");
+                }
 
-            if(!std::includes(graph_.begin(), graph_.end(), Omega->graph_.begin(), Omega->graph_.end()))
-            {
-                throw std::runtime_error("TensorNetwork::EvaluateTensorNetDescriptorOfEffectiveOperator: "
-                                         "The graph of the Omega TN must be a subgraph of the current TN.");
+                if(!std::includes(graph_.begin(), graph_.end(), Omega->graph_.begin(), Omega->graph_.end()))
+                {
+                    throw std::runtime_error("TensorNetwork::EvaluateTensorNetDescriptorOfEffectiveOperator: "
+                                             "The graph of the Omega TN must be a subgraph of the current TN.");
+                }
             }
 
             if(ConjPsi != nullptr) 
@@ -4914,7 +5224,6 @@ namespace QTensorNet
             for(size_t i = 0; i < numSites_; ++i) 
             {
                 const auto& siteI_node = nodes_[i];
-                const auto& Omega_node = Omega->nodes_[i];
 
                 if(!siteI_node.extra_virtualModes_.empty())
                 {
@@ -4922,19 +5231,24 @@ namespace QTensorNet
                                              "Duplicate bonds should be excluded for site " 
                                              + std::to_string(i) + " of the current TN.");
                 }
-
-                if(!Omega_node.extra_virtualModes_.empty())
+                
+                if(Omega != nullptr)
                 {
-                    throw std::runtime_error("TensorNetwork::EvaluateTensorNetDescriptorOfEffectiveOperator: "
-                                             "Duplicate bonds should be excluded for site " 
-                                             + std::to_string(i) + " of Omega TN.");
-                }
+                    const auto& Omega_node = Omega->nodes_[i];
 
-                if(siteI_node.physModes_.size() * 2UL != Omega_node.physModes_.size())
-                {
-                    throw std::runtime_error("TensorNetwork::EvaluateTensorNetDescriptorOfEffectiveOperator: "
-                                             "The double number of phys modes of the current TN must be "
-                                             "equal to that of Omega TN at site " + std::to_string(i) + ".");
+                    if(!Omega_node.extra_virtualModes_.empty())
+                    {
+                        throw std::runtime_error("TensorNetwork::EvaluateTensorNetDescriptorOfEffectiveOperator: "
+                                                 "Duplicate bonds should be excluded for site " 
+                                                 + std::to_string(i) + " of Omega TN.");
+                    }
+
+                    if(siteI_node.physModes_.size() * 2UL != Omega_node.physModes_.size())
+                    {
+                        throw std::runtime_error("TensorNetwork::EvaluateTensorNetDescriptorOfEffectiveOperator: "
+                                                 "The double number of phys modes of the current TN must be "
+                                                 "equal to that of Omega TN at site " + std::to_string(i) + ".");
+                    }
                 }
 
                 if(ConjPsi != nullptr)
@@ -5024,8 +5338,10 @@ namespace QTensorNet
 
         const size_t numkeepNodes = middle ? 0UL : keep_nodes.size();
         const size_t numprocessingNodes = numSites_ - numkeepNodes;
+        const size_t numOmegaNodes = (Omega != nullptr) ? numSites_ : numkeepNodes;
+        const size_t numPsiNodes = half ? numSites_ : numprocessingNodes + 1UL;
 
-        const size_t numInputTensors = 3UL * numSites_ - 2UL * numkeepNodes + 1UL;
+        const size_t numInputTensors = numPsiNodes + numprocessingNodes + numOmegaNodes;
 
         std::vector<std::vector<int32_t>> modesIn(numInputTensors);
         std::vector<std::vector<int64_t>> extentsIn(numInputTensors);
@@ -5070,19 +5386,14 @@ namespace QTensorNet
         {                   
             const size_t& i = (j < numprocessingNodes) ? processing_nodes[j] : keep_nodes[j - numprocessingNodes];
 
-            ConjPsiphysModes[j] = (ConjPsi == nullptr) ? nodes_[i].physModes_ : ConjPsi->nodes_[i].physModes_;
-            
-            std::transform(ConjPsiphysModes[j].begin(), ConjPsiphysModes[j].end(), ConjPsiphysModes[j].begin(), 
-                           [&currentMode](int32_t x) -> int32_t {return x + currentMode;});
-
             accessPoint[i] = j;
 
-            if(j < numprocessingNodes)
+            if(half || (j < numprocessingNodes))
             {
                 modesIn[j] = GetTensorModes(i, false);
                 extentsIn[j] = GetTensorExtents(i, false);
 
-                if(middle)
+                if(middle && !half)
                 {
                     if(i == keep_nodes[0])
                     {
@@ -5100,7 +5411,22 @@ namespace QTensorNet
                 qualifiersIn[j].isConjugate = 0;
                 qualifiersIn[j].isConstant = 1;
                 qualifiersIn[j].requiresGradient = 0;
+            }
 
+            if((Omega != nullptr) || (j >= numprocessingNodes))
+            {
+                ConjPsiphysModes[j] = (ConjPsi == nullptr) ? nodes_[i].physModes_ : ConjPsi->nodes_[i].physModes_;
+        
+                std::transform(ConjPsiphysModes[j].begin(), ConjPsiphysModes[j].end(), ConjPsiphysModes[j].begin(), 
+                               [&currentMode](int32_t x) -> int32_t {return x + currentMode;});
+            }
+            else
+            {
+                ConjPsiphysModes[j] = nodes_[i].physModes_;
+            }
+
+            if(j < numprocessingNodes)
+            {
                 std::vector<int32_t> conjpsi_modes_j = ConjPsiphysModes[j];
                 std::vector<int32_t> conjpsi_virtualModes_j = (ConjPsi == nullptr) ? nodes_[i].virtualModes_ : ConjPsi->nodes_[i].virtualModes_;
 
@@ -5121,13 +5447,13 @@ namespace QTensorNet
                               [&currentMode](int32_t x) -> int32_t {return x + currentMode;});
                 conjpsi_modes_j.insert(conjpsi_modes_j.end(), conjpsi_virtualModes_j.begin(), conjpsi_virtualModes_j.end());               
 
-                size_t idx1 = numprocessingNodes + j;
+                size_t idx1 = (half ? numSites_ : numprocessingNodes) + j;
 
                 modesIn[idx1] = conjpsi_modes_j;
 
                 if(ConjPsi == nullptr) 
                 {
-                    extentsIn[idx1] = extentsIn[j];
+                    extentsIn[idx1] = GetTensorExtents(i, false);
                     tensorsIn[idx1] = tensors_[i];
                 }
                 else 
@@ -5141,24 +5467,68 @@ namespace QTensorNet
                 qualifiersIn[idx1].requiresGradient = 0;
             }
 
-            std::vector<int32_t> operator_modes_j = nodes_[i].physModes_;
-            operator_modes_j.insert(operator_modes_j.end(), ConjPsiphysModes[j].begin(), ConjPsiphysModes[j].end());
+            if(Omega != nullptr)
+            {
+                std::vector<int32_t> operator_modes_j = nodes_[i].physModes_;
+                operator_modes_j.insert(operator_modes_j.end(), ConjPsiphysModes[j].begin(), ConjPsiphysModes[j].end());
 
-            std::vector<int32_t> operator_virtualModes_j = Omega->nodes_[i].virtualModes_;
-            std::transform(operator_virtualModes_j.begin(), operator_virtualModes_j.end(), operator_virtualModes_j.begin(), 
-                          [&currentMode, &currentConjPsiMode](int32_t x) -> int32_t {return x + currentMode + currentConjPsiMode;});
-            operator_modes_j.insert(operator_modes_j.end(), operator_virtualModes_j.begin(), operator_virtualModes_j.end());
+                std::vector<int32_t> operator_virtualModes_j = Omega->nodes_[i].virtualModes_;
+                std::transform(operator_virtualModes_j.begin(), operator_virtualModes_j.end(), operator_virtualModes_j.begin(), 
+                              [&currentMode, &currentConjPsiMode](int32_t x) -> int32_t {return x + currentMode + currentConjPsiMode;});
+                operator_modes_j.insert(operator_modes_j.end(), operator_virtualModes_j.begin(), operator_virtualModes_j.end());
 
-            size_t idx2 = 2UL * numprocessingNodes + j;
+                size_t idx2 = (half ? numSites_ : numprocessingNodes) + numprocessingNodes + j;
 
-            modesIn[idx2] = operator_modes_j;
-            extentsIn[idx2] = Omega->GetTensorExtents(i, false);
+                modesIn[idx2] = operator_modes_j;
+                extentsIn[idx2] = Omega->GetTensorExtents(i, false);
 
-            tensorsIn[idx2] = Omega->tensors_[i];
+                tensorsIn[idx2] = Omega->tensors_[i];
 
-            qualifiersIn[idx2].isConjugate = 0;
-            qualifiersIn[idx2].isConstant = 1;
-            qualifiersIn[idx2].requiresGradient = 0;
+                qualifiersIn[idx2].isConjugate = 0;
+                qualifiersIn[idx2].isConstant = 1;
+                qualifiersIn[idx2].requiresGradient = 0;
+            }
+            else if(j >= numprocessingNodes)
+            {
+                std::vector<int32_t> operator_modes_j = nodes_[i].physModes_;
+                operator_modes_j.insert(operator_modes_j.end(), ConjPsiphysModes[j].begin(), ConjPsiphysModes[j].end());
+
+                const auto& conjpsi_physExtents_j = (ConjPsi == nullptr) ? nodes_[i].physExtents_ : ConjPsi->nodes_[i].physExtents_;
+
+                std::vector<int64_t> operator_extents_j = nodes_[i].physExtents_;
+                operator_extents_j.insert(operator_extents_j.end(), conjpsi_physExtents_j.begin(), conjpsi_physExtents_j.end());
+
+                int64_t dim = std::accumulate(operator_extents_j.begin(),
+                                              operator_extents_j.end(),
+                                              1L,
+                                              [](int64_t acc, const int64_t& current) {return acc * current;});
+
+                std::vector<complexType> data_host(dim, complexType(0.0, 0.0));
+
+                int64_t sqrt_dim = std::llround(std::sqrt(dim));
+
+                for(size_t l = 0; l < sqrt_dim; ++l)
+                {
+                    data_host[l + sqrt_dim * l] = complexType(1.0, 0.0);
+                }
+
+                void* omegaTensor;
+                HANDLE_CUDA_ERROR(cudaMalloc(&omegaTensor, dim * sizeof(complexType)));
+                HANDLE_CUDA_ERROR(cudaMemcpy(omegaTensor, (void*)(data_host.data()), dim * sizeof(complexType), cudaMemcpyHostToDevice));
+
+                cache.AddLeave({numSites_ + j}, operator_modes_j, operator_extents_j, omegaTensor);
+
+                size_t idx2 = (half ? numSites_ : numprocessingNodes) + j;
+
+                modesIn[idx2] = operator_modes_j;
+                extentsIn[idx2] = operator_extents_j;
+
+                tensorsIn[idx2] = omegaTensor;
+
+                qualifiersIn[idx2].isConjugate = 0;
+                qualifiersIn[idx2].isConstant = 1;
+                qualifiersIn[idx2].requiresGradient = 0;
+            }
         }
 
         std::vector<int32_t> omegaModes_left;
@@ -5174,17 +5544,20 @@ namespace QTensorNet
             const size_t i2 = keep_nodes[1];
             const size_t j2 = accessPoint[i2];
             
-            omegaModes_left = {modesIn[j1][nodes_[i1].physModes_.size() + Psi_bond_indexA], 
-                               modesIn[j2][nodes_[i2].physModes_.size() + Psi_bond_indexB]};
+            if(!half)
+            {
+                omegaModes_left = {modesIn[j1][nodes_[i1].physModes_.size() + Psi_bond_indexA], 
+                                   modesIn[j2][nodes_[i2].physModes_.size() + Psi_bond_indexB]};
 
-            omegaExtents_left = {extentsIn[j1][nodes_[i1].physModes_.size() + Psi_bond_indexA], 
-                                 extentsIn[j2][nodes_[i2].physModes_.size() + Psi_bond_indexB]};
+                omegaExtents_left = {extentsIn[j1][nodes_[i1].physModes_.size() + Psi_bond_indexA], 
+                                     extentsIn[j2][nodes_[i2].physModes_.size() + Psi_bond_indexB]};
+            }
+            
+            omegaModes_right = {modesIn[j1 + numSites_][ConjPsiphysModes[j1].size() + ConjPsi_bond_indexA], 
+                                modesIn[j2 + numSites_][ConjPsiphysModes[j2].size() + ConjPsi_bond_indexB]};
 
-            omegaModes_right = {modesIn[j1 + numprocessingNodes][ConjPsiphysModes[j1].size() + ConjPsi_bond_indexA], 
-                                modesIn[j2 + numprocessingNodes][ConjPsiphysModes[j2].size() + ConjPsi_bond_indexB]};
-
-            omegaExtents_right = {extentsIn[j1 + numprocessingNodes][ConjPsiphysModes[j1].size() + ConjPsi_bond_indexA], 
-                                  extentsIn[j2 + numprocessingNodes][ConjPsiphysModes[j2].size() + ConjPsi_bond_indexB]};
+            omegaExtents_right = {extentsIn[j1 + numSites_][ConjPsiphysModes[j1].size() + ConjPsi_bond_indexA], 
+                                  extentsIn[j2 + numSites_][ConjPsiphysModes[j2].size() + ConjPsi_bond_indexB]};
         }
         else
         {
@@ -5192,11 +5565,14 @@ namespace QTensorNet
             {
                 const size_t& i = keep_nodes[j - numprocessingNodes];
             
-                std::vector<int32_t> psi_modes_j = GetTensorModes(i, false);
-                std::vector<int64_t> psi_extents_j = GetTensorExtents(i, false);
+                if(!half)
+                {
+                    std::vector<int32_t> psi_modes_j = GetTensorModes(i, false);
+                    std::vector<int64_t> psi_extents_j = GetTensorExtents(i, false);
 
-                omegaModes_left.insert(omegaModes_left.end(), psi_modes_j.begin(), psi_modes_j.end());
-                omegaExtents_left.insert(omegaExtents_left.end(), psi_extents_j.begin(), psi_extents_j.end());
+                    omegaModes_left.insert(omegaModes_left.end(), psi_modes_j.begin(), psi_modes_j.end());
+                    omegaExtents_left.insert(omegaExtents_left.end(), psi_extents_j.begin(), psi_extents_j.end());
+                }
 
                 std::vector<int32_t> conjpsi_modes_j = ConjPsiphysModes[j];
 
@@ -5209,6 +5585,7 @@ namespace QTensorNet
 
                 if(ConjPsi == nullptr)
                 {
+                    std::vector<int64_t> psi_extents_j = GetTensorExtents(i, false);
                     omegaExtents_right.insert(omegaExtents_right.end(), psi_extents_j.begin(), psi_extents_j.end());
                 }
                 else
@@ -5244,30 +5621,40 @@ namespace QTensorNet
                                         }
                                     };
 
-            removeDuplicates(omegaModes_left, omegaExtents_left);
+            if(!half)
+            {
+                removeDuplicates(omegaModes_left, omegaExtents_left);
+            }
+
             removeDuplicates(omegaModes_right, omegaExtents_right);
         }
         
-        modesIn.back() = omegaModes_left;
-        extentsIn.back() = omegaExtents_left;
+        if(!half)
+        {
+            modesIn.back() = omegaModes_left;
+            extentsIn.back() = omegaExtents_left;
 
-        tensorsIn.back() = nullptr;
+            tensorsIn.back() = nullptr;
 
-        qualifiersIn.back().isConjugate = 0;
-        qualifiersIn.back().isConstant = 1;
-        qualifiersIn.back().requiresGradient = 0;
+            qualifiersIn.back().isConjugate = 0;
+            qualifiersIn.back().isConstant = 1;
+            qualifiersIn.back().requiresGradient = 0;
+        }
 
         size_t dimOut_right = static_cast<size_t>(std::accumulate(omegaExtents_right.begin(),
                                                                   omegaExtents_right.end(),
                                                                   1L,
                                                                   [](int64_t acc, const int64_t& current) {return acc * current;}));
 
-        if(!loopFree_ || !Omega->loopFree_)
-        {                      
-            modesIn.pop_back();
-            extentsIn.pop_back();
-            qualifiersIn.pop_back();
-            tensorsIn.pop_back();
+        if(!loopFree_ || !Omega->loopFree_ || half)
+        {       
+            if(!half)
+            {               
+                modesIn.pop_back();
+                extentsIn.pop_back();
+                qualifiersIn.pop_back();
+                tensorsIn.pop_back();
+            }
 
             std::vector<int32_t> omegaModes;
             std::vector<int64_t> omegaExtents;
@@ -5275,8 +5662,11 @@ namespace QTensorNet
             omegaModes.insert(omegaModes.end(), omegaModes_right.begin(), omegaModes_right.end());
             omegaExtents.insert(omegaExtents.end(), omegaExtents_right.begin(), omegaExtents_right.end());
 
-            omegaModes.insert(omegaModes.end(), omegaModes_left.begin(), omegaModes_left.end());
-            omegaExtents.insert(omegaExtents.end(), omegaExtents_left.begin(), omegaExtents_left.end());
+            if(!half)
+            { 
+                omegaModes.insert(omegaModes.end(), omegaModes_left.begin(), omegaModes_left.end());
+                omegaExtents.insert(omegaExtents.end(), omegaExtents_left.begin(), omegaExtents_left.end());
+            }
 
             size_t omegaDim = static_cast<size_t>(std::accumulate(omegaExtents.begin(),
                                                                   omegaExtents.end(),
@@ -5301,10 +5691,12 @@ namespace QTensorNet
                                                 optimizerAttributes,
                                                 CuTensorNetMethods::MPI_);
 
-            std::vector<std::vector<int32_t>> modesInNew(2UL);
-            std::vector<std::vector<int64_t>> extentsInNew(2UL);
-            std::vector<cutensornetTensorQualifiers_t> qualifiersInNew(2UL);
-            std::vector<const void*> tensorsInNew(2UL);
+            size_t nl = half ? 1UL : 2UL;
+
+            std::vector<std::vector<int32_t>> modesInNew(nl);
+            std::vector<std::vector<int64_t>> extentsInNew(nl);
+            std::vector<cutensornetTensorQualifiers_t> qualifiersInNew(nl);
+            std::vector<const void*> tensorsInNew(nl);
 
             modesInNew[0UL] = omegaModes;
             extentsInNew[0UL] = omegaExtents;
@@ -5315,14 +5707,17 @@ namespace QTensorNet
             qualifiersInNew[0UL].isConstant = 1;
             qualifiersInNew[0UL].requiresGradient = 0;
 
-            modesInNew[1UL] = omegaModes_left;
-            extentsInNew[1UL] = omegaExtents_left;
+            if(!half)
+            {
+                modesInNew[1UL] = omegaModes_left;
+                extentsInNew[1UL] = omegaExtents_left;
 
-            tensorsInNew[1UL] = nullptr;
+                tensorsInNew[1UL] = nullptr;
 
-            qualifiersInNew[1UL].isConjugate = 0;
-            qualifiersInNew[1UL].isConstant = 1;
-            qualifiersInNew[1UL].requiresGradient = 0;
+                qualifiersInNew[1UL].isConjugate = 0;
+                qualifiersInNew[1UL].isConstant = 1;
+                qualifiersInNew[1UL].requiresGradient = 0;
+            }
 
             std::set<size_t> leave;
 
@@ -5396,6 +5791,7 @@ namespace QTensorNet
 
         size_t numLeaves = leaves.size();
         size_t numInputTensorsNew = numLeaves + numkeepNodes + 1UL;
+        size_t gl = (Omega != nullptr) ? 3UL : 2UL;
 
         std::vector<std::vector<int32_t>> modesInNew(numInputTensorsNew);
         std::vector<std::vector<int64_t>> extentsInNew(numInputTensorsNew);
@@ -5460,7 +5856,7 @@ namespace QTensorNet
 
             for(const auto& node : diff_leave)
             {                   
-                for(size_t g = 0; g < 3UL; ++g)
+                for(size_t g = 0; g < gl; ++g)
                 {
                     modesLeave.push_back(modesIn[accessPoint[node] + g * numprocessingNodes]);
                     extentsLeave.push_back(extentsIn[accessPoint[node] + g * numprocessingNodes]);
@@ -5476,7 +5872,7 @@ namespace QTensorNet
 
                 for(const auto& node : cached_leave)
                 {                   
-                    for(size_t g = 0; g < 3UL; ++g)
+                    for(size_t g = 0; g < gl; ++g)
                     {
                         all_modes_cached_leave.push_back(modesIn[accessPoint[node] + g * numprocessingNodes]);
                         all_extents_cached_leave.push_back(extentsIn[accessPoint[node] + g * numprocessingNodes]);;
@@ -5541,10 +5937,10 @@ namespace QTensorNet
 
         for(size_t i = 0; i < numkeepNodes; ++i)
         {
-            modesInNew[i + numLeaves] = modesIn[i + 3UL * numprocessingNodes];
-            extentsInNew[i + numLeaves] = extentsIn[i + 3UL * numprocessingNodes];
-            qualifiersInNew[i + numLeaves] = qualifiersIn[i + 3UL * numprocessingNodes];
-            tensorsInNew[i + numLeaves] = tensorsIn[i + 3UL * numprocessingNodes];
+            modesInNew[i + numLeaves] = modesIn[i + gl * numprocessingNodes];
+            extentsInNew[i + numLeaves] = extentsIn[i + gl * numprocessingNodes];
+            qualifiersInNew[i + numLeaves] = qualifiersIn[i + gl * numprocessingNodes];
+            tensorsInNew[i + numLeaves] = tensorsIn[i + gl * numprocessingNodes];
         }
 
         modesInNew.back() = modesIn.back();
@@ -5656,8 +6052,6 @@ namespace QTensorNet
             }
         }
 
-        TensorNetwork Unit = UnitAs(*this);
-
         CachedLeaves cache;
 
         complexType previous_ground_value(1.0E150, 0.0);
@@ -5682,6 +6076,7 @@ namespace QTensorNet
                                                                                                          cache,
                                                                                                          {site},
                                                                                                          nullptr,
+                                                                                                         false,
                                                                                                          false,
                                                                                                          stream_num,
                                                                                                          optimizerAttributes);
@@ -5719,10 +6114,11 @@ namespace QTensorNet
 
                     size_t dim = rThisTNDesc.GetOutTensorSize();
                     
-                    auto [metricTensors, metricTNDesc] = Psi->EvaluateTensorNetDescriptorOfEffectiveOperator(&Unit, 
+                    auto [metricTensors, metricTNDesc] = Psi->EvaluateTensorNetDescriptorOfEffectiveOperator(nullptr, 
                                                                                                              metric_cache,
                                                                                                              {site},
                                                                                                              nullptr,
+                                                                                                             false,
                                                                                                              false,
                                                                                                              stream_num,
                                                                                                              optimizerAttributes);
@@ -5880,8 +6276,6 @@ namespace QTensorNet
 
         graphTraversalType traversal = Psi->graphTraversalToRoot_;
 
-        TensorNetwork Unit = UnitAs(*this);
-
         CachedLeaves cache;
 
         complexType previous_ground_value(1.0E150, 0.0);
@@ -5908,6 +6302,7 @@ namespace QTensorNet
                                                                                                            cache,
                                                                                                            {siteA, siteB},
                                                                                                            nullptr,
+                                                                                                           false,
                                                                                                            false,
                                                                                                            stream_num,
                                                                                                            optimizerAttributes);
@@ -5947,10 +6342,11 @@ namespace QTensorNet
 
                     size_t dim = rThisTNDescAB.GetOutTensorSize();
                     
-                    auto [metricTensors, metricTNDescAB] = Psi->EvaluateTensorNetDescriptorOfEffectiveOperator(&Unit, 
+                    auto [metricTensors, metricTNDescAB] = Psi->EvaluateTensorNetDescriptorOfEffectiveOperator(nullptr, 
                                                                                                                metric_cache,
                                                                                                                {siteA, siteB},
                                                                                                                nullptr,
+                                                                                                               false,
                                                                                                                false,
                                                                                                                stream_num,
                                                                                                                optimizerAttributes);
@@ -6162,6 +6558,7 @@ namespace QTensorNet
                                                                                                             {siteA},
                                                                                                             nullptr,
                                                                                                             false,
+                                                                                                            false,
                                                                                                             stream_num,
                                                                                                             optimizerAttributes);
 
@@ -6268,6 +6665,7 @@ namespace QTensorNet
                                                                                                             {siteA, siteB},
                                                                                                             nullptr, 
                                                                                                             true,
+                                                                                                            false,
                                                                                                             stream_num,
                                                                                                             optimizerAttributes);
 
@@ -6493,6 +6891,7 @@ namespace QTensorNet
                                                                                                           {siteA, siteB},
                                                                                                           nullptr,
                                                                                                           false,
+                                                                                                          false,
                                                                                                           stream_num,
                                                                                                           optimizerAttributes);
 
@@ -6552,6 +6951,7 @@ namespace QTensorNet
                                                                                                             cache,
                                                                                                             {site},
                                                                                                             nullptr, 
+                                                                                                            false,
                                                                                                             false,
                                                                                                             stream_num,
                                                                                                             optimizerAttributes);

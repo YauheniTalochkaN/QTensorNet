@@ -75,11 +75,11 @@ int main(int argc, char* argv[])
     {
         auto start = std::chrono::steady_clock::now();
 
-        size_t Nx = 10UL;
-        size_t Ny = 10UL;
+        size_t Nx = 8UL;
+        size_t Ny = 8UL;
         size_t numSites = Nx * Ny;
         int64_t physExtent = 2L;
-        int64_t maxVirtualExtent = 2L;
+        int64_t maxVirtualExtent = 4L;
         double absCutoff = 0.0;
         double relCutoff = 1.0e-8;
         size_t workSpaceLimit = 50UL * 1024UL;
@@ -151,7 +151,7 @@ int main(int argc, char* argv[])
         {
             peps.SetState(peps_tensors_host);
             peps.SetSVDConfig(absCutoff, relCutoff);
-            peps.SetGlobalMode(true);
+            peps.EnableGlobalMode();
         }
         catch(const std::exception& ex)
         {

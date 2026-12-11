@@ -113,7 +113,8 @@ namespace QTensorNet
         void SetWorkSpacePreference(cutensornetWorksizePref_t pref);
         void SetNumStreams(size_t numStreams);
         void SetWorkSpaceLimit(size_t val /*MBytes*/);
-        void SetGlobalMode(bool mode);
+        void EnableGlobalMode(double tol = 1.0E-8, size_t maxIter = 10UL);
+        void DisableGlobalMode();
         const Node& GetNode(size_t id) const;
         Node& GetNode(size_t id);
         size_t GetNumSites() const;
@@ -156,6 +157,7 @@ namespace QTensorNet
                               std::vector<int32_t> operatorModes,
                               std::vector<int64_t> operatorExtents,
                               size_t stream_num = 0UL,
+                              const CuTensorNetMethods::ContractionOptimizerAttributes& optimizerAttributes = CuTensorNetMethods::optimalContractionOptimizerAttributes,
                               bool verbose = false);
         TensorNetwork& Conjugate();
         TensorNetwork& Transpose();
@@ -213,6 +215,7 @@ namespace QTensorNet
                                                                                                                 const std::vector<size_t>& keep_nodes,
                                                                                                                 const TensorNetwork* ConjPsi = nullptr,
                                                                                                                 bool middle = false,
+                                                                                                                bool half = false,
                                                                                                                 size_t stream_num = 0UL,
                                                                                                                 const CuTensorNetMethods::ContractionOptimizerAttributes& optimizerAttributes = CuTensorNetMethods::optimalContractionOptimizerAttributes);
         complexType FindGroundStateUsing1DMRG(TensorNetwork* Psi,
@@ -258,6 +261,8 @@ namespace QTensorNet
     private:
         bool loopFree_;
         bool globalMode_;
+        double globalTolerance_;
+        size_t globalIter_;
         std::vector<Node> nodes_;
         graphType graph_;
         graphTraversalType graphTraversalToRoot_;
