@@ -498,7 +498,7 @@ namespace QTensorNet
         if(maxVirtualExtent < 1L)
         {
             throw std::invalid_argument("TensorNetwork::TensorNetwork: "
-                                         "maxVirtualExtent cannot be less than one.");
+                                        "maxVirtualExtent cannot be less than one.");
         }
 
         if(numStreams < 1UL)
@@ -523,6 +523,12 @@ namespace QTensorNet
         {
             throw std::invalid_argument("TensorNetwork::TensorNetwork: "
                                         "The workSpaceLimit value must be at least 1 MB.");
+        }
+
+        if(root >= physExtents.size())
+        {
+            throw std::invalid_argument("TensorNetwork::TensorNetwork: "
+                                        "root cannot be greater than one less than the number of sites.");
         }
 
         maxVirtualExtent_ = maxVirtualExtent;

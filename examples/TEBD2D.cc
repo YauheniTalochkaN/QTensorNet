@@ -75,15 +75,15 @@ int main(int argc, char* argv[])
     {
         auto start = std::chrono::steady_clock::now();
 
-        size_t Nx = 8UL;
-        size_t Ny = 8UL;
+        size_t Nx = 5UL;
+        size_t Ny = 5UL;
         size_t numSites = Nx * Ny;
         int64_t physExtent = 2L;
         int64_t maxVirtualExtent = 4L;
         double absCutoff = 0.0;
         double relCutoff = 1.0e-8;
         size_t workSpaceLimit = 50UL * 1024UL;
-        size_t STorder = 3UL;
+        size_t STorder = 2UL;
 
         QTensorNet::CuTensorNetMethods::ContractionOptimizerAttributes optimizer_attributes = 
         {{CUTENSORNET_CONTRACTION_OPTIMIZER_CONFIG_HYPER_NUM_SAMPLES, 10},
