@@ -233,7 +233,7 @@ int main(int argc, char* argv[])
             }
         };
 
-        auto thread_func_exp_negIhxxdtper2 = [&peps, &exp_negIxxpkdtper2_device](const std::vector<std::pair<size_t, size_t>>& pairs, size_t STstep) 
+        auto thread_func_exp_negIhxxdtper2 = [&peps, &exp_negIxxpkdtper2_device, &optimizer_attributes](const std::vector<std::pair<size_t, size_t>>& pairs, size_t STstep) 
         {
             for(const auto& [i, j] : pairs)
             {
@@ -250,7 +250,8 @@ int main(int argc, char* argv[])
                                           exp_negIxxpkdtper2_device[STstep], 
                                           Modes,
                                           Extents, 
-                                          0UL);
+                                          0UL,
+                                          optimizer_attributes);
                 }
                 catch(const std::exception& ex)
                 {
@@ -305,13 +306,6 @@ int main(int argc, char* argv[])
                 thread_func_exp_negIhxxdtper2(hpairs[1], s);
                 thread_func_exp_negIhxxdtper2(hpairs[0], s);
             }
-
-            auto [norm_device, descNorm] = peps.GetDensityMatrix({}, true, 0UL, optimizer_attributes);
-            auto norm_host = QTensorNet::CuArrayMethods::GPUArrayToVector(norm_device, 1).at(0);
-
-            HANDLE_CUDA_ERROR(cudaFree(norm_device));
-
-            peps *= QTensorNet::complexType(1.0, 0.0) / std::sqrt(norm_host);
 
             eval_expectation_sigmaZ_psi();
 
