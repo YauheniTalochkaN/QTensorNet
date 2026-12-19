@@ -3774,7 +3774,7 @@ namespace QTensorNet
 
         TensorNetwork prodTN(*this);
 
-        int32_t currentMode = prodTN.nextMode_;
+        int32_t nextThisTNMode = this->nextMode_;
         
         prodTN.nextMode_ += Omega->nextMode_;
         
@@ -3787,39 +3787,33 @@ namespace QTensorNet
             prodTN.maxVirtualExtent_ = maxVirtualExtent;
         }
 
-        auto applying_func = [&prodTN, Omega, &currentMode, &transpose, &conjugate, &stream_num](size_t i) 
+        auto applying_func = [this, Omega, &prodTN, nextThisTNMode, &transpose, &conjugate, stream_num](size_t i) 
         {
-            auto& prodTN_node_i = prodTN.nodes_[i];
             const auto& Omega_node_i = Omega->nodes_[i];
-                        
+
             std::vector<int32_t> Omega_physModes_i = Omega_node_i.physModes_;
             std::transform(Omega_physModes_i.begin(), Omega_physModes_i.end(), Omega_physModes_i.begin(), 
-                          [&currentMode](int32_t x) -> int32_t {return x + currentMode;});
-
-            std::vector<int32_t> OmegaModes = Omega_physModes_i;
-            std::vector<int64_t> OmegaExtents = Omega_node_i.physExtents_;
+                          [nextThisTNMode](int32_t x) -> int32_t {return x + nextThisTNMode;});
             
             std::vector<int32_t> Omega_virtualModes_i = Omega_node_i.virtualModes_;
-            std::vector<int64_t> Omega_virtualExtents_i = Omega_node_i.virtualExtents_;
-
             std::transform(Omega_virtualModes_i.begin(), Omega_virtualModes_i.end(), Omega_virtualModes_i.begin(), 
-                          [&currentMode](int32_t x) -> int32_t {return x + currentMode;});
-        
-            OmegaModes.insert(OmegaModes.end(), Omega_virtualModes_i.begin(), Omega_virtualModes_i.end());
-            OmegaExtents.insert(OmegaExtents.end(), Omega_virtualExtents_i.begin(), Omega_virtualExtents_i.end());
+                          [nextThisTNMode](int32_t x) -> int32_t {return x + nextThisTNMode;});
+
+            std::vector<int32_t> OmegaModes_i = Omega_physModes_i;       
+            OmegaModes_i.insert(OmegaModes_i.end(), Omega_virtualModes_i.begin(), Omega_virtualModes_i.end());
 
             std::vector<std::vector<int32_t>> modesIn(2);
             std::vector<std::vector<int64_t>> extentsIn(2);
                 
-            modesIn[0] = prodTN.GetTensorModes(i, false);
-            extentsIn[0] = prodTN.GetTensorExtents(i, false);
+            modesIn[0] = this->GetTensorModes(i, false);
+            extentsIn[0] = this->GetTensorExtents(i, false);
 
-            modesIn[1] = OmegaModes;
-            extentsIn[1] = OmegaExtents;
+            modesIn[1] = OmegaModes_i;
+            extentsIn[1] = Omega->GetTensorExtents(i, false);
 
             std::vector<const void*> tensorsIn(2);
                 
-            tensorsIn[0] = prodTN.tensors_[i];
+            tensorsIn[0] = this->tensors_[i];
             tensorsIn[1] = Omega->tensors_[i];
 
             std::vector<cutensornetTensorQualifiers_t> qualifiersIn(2);
@@ -3835,19 +3829,20 @@ namespace QTensorNet
             std::vector<int32_t> physModesOutSite;
             std::vector<int64_t> physExtentsOutSite;
 
-            size_t numPhysModes = prodTN_node_i.physModes_.size();
+            const auto& This_node_i = this->nodes_[i];
+            size_t numPhysModes = This_node_i.physModes_.size();
 
             for(size_t j = 0UL; j < numPhysModes; ++j)
             {               
                 if(transpose.first)
                 {
-                    physModesOutSite.push_back(prodTN_node_i.physModes_[(j + numPhysModes / 2UL) % numPhysModes]);
-                    physExtentsOutSite.push_back(prodTN_node_i.physExtents_[(j + numPhysModes / 2UL) % numPhysModes]);
+                    physModesOutSite.push_back(This_node_i.physModes_[(j + numPhysModes / 2UL) % numPhysModes]);
+                    physExtentsOutSite.push_back(This_node_i.physExtents_[(j + numPhysModes / 2UL) % numPhysModes]);
                 }
                 else
                 {
-                    physModesOutSite.push_back(prodTN_node_i.physModes_[j]);
-                    physExtentsOutSite.push_back(prodTN_node_i.physExtents_[j]);
+                    physModesOutSite.push_back(This_node_i.physModes_[j]);
+                    physExtentsOutSite.push_back(This_node_i.physExtents_[j]);
                 }
 
                 if(transpose.second)
@@ -3862,15 +3857,17 @@ namespace QTensorNet
                 }
             }
 
+            auto& prodTN_node_i = prodTN.nodes_[i];
+
             prodTN_node_i.physModes_ = physModesOutSite;
             prodTN_node_i.physExtents_ = physExtentsOutSite;
             prodTN_node_i.extra_virtualModes_ = Omega_virtualModes_i; 
-            prodTN_node_i.extra_virtualExtents_ = Omega_virtualExtents_i;
+            prodTN_node_i.extra_virtualExtents_ = Omega_node_i.virtualExtents_;
 
-            std::vector<int32_t> modesOutSite = prodTN.GetTensorModes(i);
-            std::vector<int64_t> extentsOutSite = prodTN.GetTensorExtents(i);
+            std::vector<int32_t> modesOutSite = prodTN.GetTensorModes(i, true);
+            std::vector<int64_t> extentsOutSite = prodTN.GetTensorExtents(i, true);
 
-            size_t dimOut = prodTN.GetTensorSize(i);
+            size_t dimOut = prodTN.GetTensorSize(i, true);
 
             void* tensorOut;
             HANDLE_CUDA_ERROR(cudaMalloc(&tensorOut, dimOut * sizeof(complexType)));
@@ -3889,6 +3886,7 @@ namespace QTensorNet
                                                 prodTN.workSpacePreference_);
 
             HANDLE_CUDA_ERROR(cudaFree(prodTN.tensors_[i]));
+
             prodTN.tensors_[i] = tensorOut;
         };        
 
@@ -3914,7 +3912,13 @@ namespace QTensorNet
             {
                 prodTN.ExcludeExtraBond(siteA, siteB, stream_num, verbose);
             }
-            catch(...){}
+            catch(const std::exception& ex)
+            {
+                throw std::runtime_error("TensorNetwork::EvaluateTensorNetProduct: "
+                                         "Error occurred while excluding extra bond between site " 
+                                         + std::to_string(siteA) + " and site " + std::to_string(siteB) + ". "
+                                         + ex.what());
+            }
         }
 
         return prodTN;
