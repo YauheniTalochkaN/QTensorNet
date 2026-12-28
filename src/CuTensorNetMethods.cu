@@ -677,6 +677,26 @@ namespace QTensorNet
             free(host_scratch_ptr);
         }
 
+        void MPI_Bcast_Tensor(void* data, uint64_t totalBytes, int root, MPI_Comm comm)
+        {
+            constexpr uint64_t CHUNK_SIZE = 1ULL << 28;
+        
+            auto* ptr = static_cast<std::byte*>(data);
+        
+            uint64_t offset = 0;
+        
+            while(offset < totalBytes)
+            {
+                const uint64_t remaining = totalBytes - offset;
+            
+                const int chunk = static_cast<int>(std::min(remaining, CHUNK_SIZE));
+            
+                HANDLE_MPI_ERROR(MPI_Bcast(ptr + offset, chunk, MPI_BYTE, root, comm));
+            
+                offset += chunk;
+            }
+        }
+
         void SendContractionMetaDataToMPICommWorld(const std::vector<std::vector<int32_t>>& modesIn,
                                                    const std::vector<std::vector<int64_t>>& extentsIn,
                                                    const std::vector<cutensornetTensorQualifiers_t>& qualifiersIn,
@@ -699,19 +719,19 @@ namespace QTensorNet
             }
 
             size_t numInputTensors = modesIn.size();
-            MPI_Bcast((void*)(&numInputTensors), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD);
+            HANDLE_MPI_ERROR(MPI_Bcast((void*)(&numInputTensors), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD));
 
             for(size_t i = 0; i < numInputTensors; ++i) 
             {
                 size_t numModes = modesIn[i].size();
-                MPI_Bcast((void*)(&numModes), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD);
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(&numModes), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD));
 
-                MPI_Bcast((void*)(modesIn[i].data()), numModes, MPI_INT32_T, 0, MPI_COMM_WORLD);
-                MPI_Bcast((void*)(extentsIn[i].data()), numModes, MPI_INT64_T, 0, MPI_COMM_WORLD);
-                MPI_Bcast((void*)(&qualifiersIn[i]), sizeof(cutensornetTensorQualifiers_t), MPI_BYTE, 0, MPI_COMM_WORLD);
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(modesIn[i].data()), numModes, MPI_INT32_T, 0, MPI_COMM_WORLD));
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(extentsIn[i].data()), numModes, MPI_INT64_T, 0, MPI_COMM_WORLD));
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(&qualifiersIn[i]), sizeof(cutensornetTensorQualifiers_t), MPI_BYTE, 0, MPI_COMM_WORLD));
 
                 bool isNullPtr = tensorsIn[i] == nullptr;
-                MPI_Bcast((void*)(&isNullPtr), 1, MPI_CXX_BOOL, 0, MPI_COMM_WORLD);
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(&isNullPtr), 1, MPI_CXX_BOOL, 0, MPI_COMM_WORLD));
                 
                 if(!isNullPtr)
                 {
@@ -719,32 +739,32 @@ namespace QTensorNet
                                                   extentsIn[i].end(),
                                                   1L,
                                                   [](int64_t acc, const int64_t& current) {return acc * current;});
-                    
-                    MPI_Bcast(const_cast<void*>(tensorsIn[i]), dim * sizeof(complexType), MPI_BYTE, 0, MPI_COMM_WORLD);
+
+                    MPI_Bcast_Tensor(const_cast<void*>(tensorsIn[i]), dim * sizeof(complexType), 0, MPI_COMM_WORLD);
                 }
             }
 
             size_t numModesOut = modesOut.size();
-            MPI_Bcast((void*)(&numModesOut), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD);
+            HANDLE_MPI_ERROR(MPI_Bcast((void*)(&numModesOut), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD));
 
             if(numModesOut > 0UL)
             {
-                MPI_Bcast((void*)(modesOut.data()), numModesOut, MPI_INT32_T, 0, MPI_COMM_WORLD);
-                MPI_Bcast((void*)(&dimOut), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD);
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(modesOut.data()), numModesOut, MPI_INT32_T, 0, MPI_COMM_WORLD));
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(&dimOut), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD));
             }
 
-            MPI_Bcast((void*)(&workSpacePreference), sizeof(cutensornetWorksizePref_t), MPI_BYTE, 0, MPI_COMM_WORLD);
+            HANDLE_MPI_ERROR(MPI_Bcast((void*)(&workSpacePreference), sizeof(cutensornetWorksizePref_t), MPI_BYTE, 0, MPI_COMM_WORLD));
 
             size_t numAttributes = optimizerAttributes.size();
-            MPI_Bcast((void*)(&numAttributes), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD);
+            HANDLE_MPI_ERROR(MPI_Bcast((void*)(&numAttributes), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD));
 
             for(auto& [attr, val] : optimizerAttributes)
             {
-                MPI_Bcast((void*)(&attr), sizeof(cutensornetContractionOptimizerConfigAttributes_t), MPI_BYTE, 0, MPI_COMM_WORLD);
-                MPI_Bcast((void*)(&val), 1, MPI_INT32_T, 0, MPI_COMM_WORLD);
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(&attr), sizeof(cutensornetContractionOptimizerConfigAttributes_t), MPI_BYTE, 0, MPI_COMM_WORLD));
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(&val), 1, MPI_INT32_T, 0, MPI_COMM_WORLD));
             }
 
-            MPI_Bcast((void*)(&numAutotuningIterations), 1, MPI_INT32_T, 0, MPI_COMM_WORLD);
+            HANDLE_MPI_ERROR(MPI_Bcast((void*)(&numAutotuningIterations), 1, MPI_INT32_T, 0, MPI_COMM_WORLD));
         }
 
         void ReceiveContractionMetaDataFromMPICommWorld(std::vector<std::vector<int32_t>>& modesIn,
@@ -769,7 +789,7 @@ namespace QTensorNet
             }
 
             size_t numInputTensors;
-            MPI_Bcast((void*)(&numInputTensors), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD);
+            HANDLE_MPI_ERROR(MPI_Bcast((void*)(&numInputTensors), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD));
 
             modesIn.resize(numInputTensors);
             extentsIn.resize(numInputTensors);
@@ -779,17 +799,17 @@ namespace QTensorNet
             for(size_t i = 0; i < numInputTensors; ++i) 
             {
                 size_t numModes;
-                MPI_Bcast((void*)(&numModes), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD);
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(&numModes), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD));
 
                 modesIn[i].resize(numModes);
                 extentsIn[i].resize(numModes);
 
-                MPI_Bcast((void*)(modesIn[i].data()), numModes, MPI_INT32_T, 0, MPI_COMM_WORLD);
-                MPI_Bcast((void*)(extentsIn[i].data()), numModes, MPI_INT64_T, 0, MPI_COMM_WORLD);
-                MPI_Bcast((void*)(&qualifiersIn[i]), sizeof(cutensornetTensorQualifiers_t), MPI_BYTE, 0, MPI_COMM_WORLD);
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(modesIn[i].data()), numModes, MPI_INT32_T, 0, MPI_COMM_WORLD));
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(extentsIn[i].data()), numModes, MPI_INT64_T, 0, MPI_COMM_WORLD));
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(&qualifiersIn[i]), sizeof(cutensornetTensorQualifiers_t), MPI_BYTE, 0, MPI_COMM_WORLD));
 
                 bool isNullPtr;
-                MPI_Bcast((void*)(&isNullPtr), 1, MPI_CXX_BOOL, 0, MPI_COMM_WORLD);
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(&isNullPtr), 1, MPI_CXX_BOOL, 0, MPI_COMM_WORLD));
                 
                 if(!isNullPtr)
                 {
@@ -800,39 +820,39 @@ namespace QTensorNet
                     
                     HANDLE_CUDA_ERROR(cudaMalloc(&tensorsIn[i], static_cast<size_t>(dim) * sizeof(complexType)));
 
-                    MPI_Bcast(tensorsIn[i], dim * sizeof(complexType), MPI_BYTE, 0, MPI_COMM_WORLD);
+                    MPI_Bcast_Tensor(tensorsIn[i], dim * sizeof(complexType), 0, MPI_COMM_WORLD);
                 }
             }
 
             size_t numModesOut;
-            MPI_Bcast((void*)(&numModesOut), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD);
+            HANDLE_MPI_ERROR(MPI_Bcast((void*)(&numModesOut), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD));
 
             modesOut.resize(numModesOut);
 
             if(numModesOut > 0UL)
             {
-                MPI_Bcast((void*)(modesOut.data()), numModesOut, MPI_INT32_T, 0, MPI_COMM_WORLD);
-                MPI_Bcast((void*)(&dimOut), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD);
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(modesOut.data()), numModesOut, MPI_INT32_T, 0, MPI_COMM_WORLD));
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(&dimOut), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD));
             }
             else
             {
                 dimOut = 1UL;
             }
 
-            MPI_Bcast((void*)(&workSpacePreference), sizeof(cutensornetWorksizePref_t), MPI_BYTE, 0, MPI_COMM_WORLD);
+            HANDLE_MPI_ERROR(MPI_Bcast((void*)(&workSpacePreference), sizeof(cutensornetWorksizePref_t), MPI_BYTE, 0, MPI_COMM_WORLD));
 
             size_t numAttributes;
-            MPI_Bcast((void*)(&numAttributes), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD);
+            HANDLE_MPI_ERROR(MPI_Bcast((void*)(&numAttributes), 1, MPI_UINT64_T, 0, MPI_COMM_WORLD));
 
             optimizerAttributes.resize(numAttributes);
 
             for(auto& [attr, val] : optimizerAttributes)
             {
-                MPI_Bcast((void*)(&attr), sizeof(cutensornetContractionOptimizerConfigAttributes_t), MPI_BYTE, 0, MPI_COMM_WORLD);
-                MPI_Bcast((void*)(&val), 1, MPI_INT32_T, 0, MPI_COMM_WORLD);
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(&attr), sizeof(cutensornetContractionOptimizerConfigAttributes_t), MPI_BYTE, 0, MPI_COMM_WORLD));
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(&val), 1, MPI_INT32_T, 0, MPI_COMM_WORLD));
             }
 
-            MPI_Bcast((void*)(&numAutotuningIterations), 1, MPI_INT32_T, 0, MPI_COMM_WORLD);
+            HANDLE_MPI_ERROR(MPI_Bcast((void*)(&numAutotuningIterations), 1, MPI_INT32_T, 0, MPI_COMM_WORLD));
         }
 
         void SendSignalToMPICommWorld(int32_t key) 
@@ -848,7 +868,7 @@ namespace QTensorNet
                                          "The method can be only executed by the main process (rank == 0).");
             }
 
-            MPI_Bcast((void*)(&key), 1, MPI_INT32_T, 0, MPI_COMM_WORLD);
+            HANDLE_MPI_ERROR(MPI_Bcast((void*)(&key), 1, MPI_INT32_T, 0, MPI_COMM_WORLD));
         }
 
         void MPIContractionHelper()
@@ -867,7 +887,7 @@ namespace QTensorNet
             while(true)
             {
                 int key;
-                MPI_Bcast((void*)(&key), 1, MPI_INT32_T, 0, MPI_COMM_WORLD);
+                HANDLE_MPI_ERROR(MPI_Bcast((void*)(&key), 1, MPI_INT32_T, 0, MPI_COMM_WORLD));
 
                 if((key != 0) && (key != 1)) break;
 
@@ -940,7 +960,7 @@ namespace QTensorNet
                     while(true)
                     {
                         bool start;
-                        MPI_Bcast((void*)(&start), 1, MPI_CXX_BOOL, 0, MPI_COMM_WORLD);
+                        HANDLE_MPI_ERROR(MPI_Bcast((void*)(&start), 1, MPI_CXX_BOOL, 0, MPI_COMM_WORLD));
 
                         if(!start) break;
                         
