@@ -84,11 +84,11 @@ namespace QTensorNet
 
                 if(h_info < 0) 
                 {
-                    throw std::runtime_error("VonNeumannEntropy: " + std::to_string(-h_info) + "-th parameter is invalid.");
+                    throw std::runtime_error("CuOperatorMethods::VonNeumannEntropy: " + std::to_string(-h_info) + "-th parameter is invalid.");
                 } 
                 else 
                 {
-                    throw std::runtime_error("VonNeumannEntropy: QR algorithm failed to converge. " 
+                    throw std::runtime_error("CuOperatorMethods::VonNeumannEntropy: QR algorithm failed to converge. " 
                                              + std::to_string(h_info) + " off-diagonal elements did not converge.");
                 }
             }
@@ -242,7 +242,7 @@ namespace QTensorNet
                 HANDLE_CUDA_ERROR(cudaFree(d_info));
                 HANDLE_CUSOLVER_ERROR(cusolverDnDestroyParams(params));
 
-                throw std::runtime_error("PseudoInverse: cusolverDnZgesvd failed with info = " + std::to_string(h_info));
+                throw std::runtime_error("CuOperatorMethods::PseudoInverse: cusolverDnZgesvd failed with info = " + std::to_string(h_info));
             }
 
             cuDoubleComplex* d_inv_s;

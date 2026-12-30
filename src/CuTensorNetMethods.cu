@@ -303,8 +303,8 @@ namespace QTensorNet
 
             if(worksize_scratch > limit)
             {
-                throw std::runtime_error("ContractTensors: "
-                                         "The required size of scratch exceeds the current workspace limit.");
+                std::cerr << "CuTensorNetMethods::ContractTensors: Warning:"
+                             "The required size of scratch exceeds the current workspace limit." << std::endl;
             }
 
             void *scratch_ptr = nullptr;
@@ -546,7 +546,7 @@ namespace QTensorNet
                                                                        &discardedWeight, 
                                                                        sizeof(discardedWeight)));
 
-                std::cout << "ApplyTensorSVD: Virtual bond truncated from " << fullExtent 
+                std::cout << "CuTensorNetMethods::ApplyTensorSVD: Virtual bond truncated from " << fullExtent 
                           << " to " << reducedExtent << std::scientific << std::setprecision(5)
                           << " with a discarded weight " << discardedWeight << std::endl << std::defaultfloat;
             }
@@ -714,7 +714,7 @@ namespace QTensorNet
 
             if(rank != 0)
             {
-                throw std::runtime_error("SendContractionMetaDataToMPICommWorld: "
+                throw std::runtime_error("CuTensorNetMethods::SendContractionMetaDataToMPICommWorld: "
                                          "The method can be only executed by the main process (rank == 0).");
             }
 
@@ -784,7 +784,7 @@ namespace QTensorNet
 
             if(rank == 0)
             {
-                throw std::runtime_error("ReceiveContractionMetaDataFromMPICommWorld: "
+                throw std::runtime_error("CuTensorNetMethods::ReceiveContractionMetaDataFromMPICommWorld: "
                                          "The method must be executed by the secondary processes (rank != 0).");
             }
 
@@ -864,7 +864,7 @@ namespace QTensorNet
 
             if(rank != 0)
             {
-                throw std::runtime_error("SendSignalToMPICommWorld: "
+                throw std::runtime_error("CuTensorNetMethods::SendSignalToMPICommWorld: "
                                          "The method can be only executed by the main process (rank == 0).");
             }
 
@@ -880,7 +880,7 @@ namespace QTensorNet
 
             if(rank == 0)
             {
-                throw std::runtime_error("MPIContractionHelper: "
+                throw std::runtime_error("CuTensorNetMethods::MPIContractionHelper: "
                                          "The method must be executed by the secondary processes (rank != 0).");
             }
 
@@ -1134,8 +1134,8 @@ namespace QTensorNet
             
             if(worksize_scratch > limit)
             {
-                throw std::runtime_error("TensorNetwork::BuildOperatorVectorProduct: "
-                                         "The required size of scratch exceeds the current workspace limit.");
+                std::cerr << "CuTensorNetMethods::BuildOperatorVectorProduct: Warning:"
+                             "The required size of scratch exceeds the current workspace limit." << std::endl;
             }
 
             void *scratch_ptr = nullptr;
