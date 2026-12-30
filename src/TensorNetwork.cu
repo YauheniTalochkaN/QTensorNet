@@ -1397,6 +1397,11 @@ namespace QTensorNet
     {
         return nodes_.size();
     }
+    
+    graphType TensorNetwork::GetGraph() const
+    {
+        return graph_;
+    }
 
     size_t TensorNetwork::GetTensorSize(size_t id, bool include_extra) const
     {

@@ -118,6 +118,7 @@ namespace QTensorNet
         const Node& GetNode(size_t id) const;
         Node& GetNode(size_t id);
         size_t GetNumSites() const;
+        graphType GetGraph() const;
         size_t GetTensorSize(size_t id, bool include_extra = true) const;
         std::vector<int32_t> GetTensorModes(size_t id, bool include_extra = true) const;
         std::vector<int64_t> GetTensorExtents(size_t id, bool include_extra = true) const;
